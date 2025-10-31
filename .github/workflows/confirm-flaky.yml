@@ -1,0 +1,98 @@
+name: Confirm Flaky Test (Cling / IDoFT Method 2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      cling_ref:
+        description: "cling ref to test (branch, tag, or SHA). Leave blank for default branch."
+        required: false
+        default: ""
+      nondexRuns:
+        description: "Number of NonDex runs"
+        required: false
+        default: "200"
+
+jobs:
+  confirm-flaky:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    env:
+      PROJECT_REPO: https://github.com/4thline/cling.git
+      MODULE: core
+      FQNTEST: org.fourthline.cling.test.gena.EventXMLProcessingTest#writeReadRequestPull
+      NONDEX_VERSION: 2.1.1
+      MAVEN_OPTS: "-Xmx2g"
+      CLING_REF: 0ca10d5e73bdc8062eeffad57d67dd8ee260379c
+
+    steps:
+      - name: Checkout this (IDoFT) repo
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
+          cache: maven
+
+      - name: Show Java & Maven versions
+        run: |
+          java -version
+          mvn -version
+
+      - name: Clone target project (cling)
+        run: |
+          git clone "${PROJECT_REPO}" cling
+          cd cling
+          if [ -n "${{ github.event.inputs.cling_ref }}" ]; then
+            echo "Checking out ref ${{ github.event.inputs.cling_ref }}"
+            git checkout "${{ github.event.inputs.cling_ref }}"
+          # elif [ -n "${CLING_REF}" ]; then
+          #   echo "Checking out pinned ref ${CLING_REF}"
+          #   git checkout "${CLING_REF}"
+          fi
+          echo "Testing commit:"
+          git rev-parse HEAD
+
+      - name: Build dependencies (no tests)
+        working-directory: cling
+        run: |
+          mvn -q -DskipTests -pl "${MODULE}" -am clean install \
+            -Dlicense.skip=true -Dcheckstyle.skip -Drat.skip || exit 1
+
+      - name: Run test normally (expect PASS)
+        id: regular
+        working-directory: cling
+        run: |
+          set -euxo pipefail
+          mvn -pl "${MODULE}" test -Dtest="${FQNTEST}" | tee regular.log
+
+      - name: Run test with NonDex (expect FAIL)
+        id: nondex
+        working-directory: cling
+        run: |
+          set +e
+          mvn -pl "${MODULE}" edu.illinois:nondex-maven-plugin:${NONDEX_VERSION}:nondex \
+            -Dtest="${FQNTEST}" \
+            -DnondexRuns="${{ github.event.inputs.nondexRuns }}" \
+            -Dsurefire.rerunFailingTestsCount=0 | tee nondex.log
+          EC=$?
+          echo "NonDex exit code: $EC"
+          # We EXPECT NonDex to find failures (non-zero exit)
+          if [ $EC -eq 0 ]; then
+            echo "ERROR: NonDex run unexpectedly passed (flake not reproduced)."
+            exit 1
+          else
+            echo "OK: NonDex reproduced failure as expected."
+            exit 0
+          fi
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cling-flaky-logs
+          path: |
+            cling/regular.log
+            cling/nondex.log
