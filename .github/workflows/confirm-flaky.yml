@@ -1,4 +1,4 @@
-name: Confirm Flaky Test (Cling / IDoFT Method 2)
+name: Confirm Flaky Test
 
 on:
   workflow_dispatch:
